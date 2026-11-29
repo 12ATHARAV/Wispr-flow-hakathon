@@ -22,8 +22,7 @@ Built for **Scaler x Wispr Flow · "India Runs on Voice"** hackathon, Round 2
 ## Contents
 - [The problem](#the-problem)
 - [Our solution](#our-solution)
-- [Judges: run it in 60 seconds](#judges-run-it-in-60-seconds)
-- [Demo script](#60-second-demo-script)
+- [Quick start](#quick-start)
 - [Features](#features)
 - [Made for elders: accessibility](#made-for-elders-accessibility)
 - [Using it with Wispr Flow](#using-it-with-wispr-flow)
@@ -36,8 +35,6 @@ Built for **Scaler x Wispr Flow · "India Runs on Voice"** hackathon, Round 2
 ---
 
 ## The problem
-
-> *Kamla ji, 72, kept her husband's pension papers "somewhere safe" in 2021. In 2026 the bank asks for them. Her son, who would remember, lives in another city.*
 
 - Indian households keep critical papers physically: **tax forms, LIC policies, Aadhaar/UDID/ration cards, property registry, bills**. They sit in almirahs, trunks and drawers.
 - Elders **forget where they put them**, sometimes years later, right when they are urgently needed. Renewals expire silently.
@@ -59,8 +56,6 @@ Built for **Scaler x Wispr Flow · "India Runs on Voice"** hackathon, Round 2
 - **Every answer is spoken aloud**, and renewals due in 30 days or less are flagged in red.
 - **Works fully offline from AI**: no API key needed. Gemini is used when a key is available.
 
-> **Pitch: independence for elders.** They no longer need a family member to find a paper.
-
 <p align="center">
   <img src="docs/screenshots/desktop-query.png" alt="Semantic Hinglish query with highlighted alias" width="32%">
   <img src="docs/screenshots/desktop-demo.png" alt="Document cards with label-maker locations and renewals" width="32%">
@@ -69,7 +64,7 @@ Built for **Scaler x Wispr Flow · "India Runs on Voice"** hackathon, Round 2
 
 ---
 
-## Judges: run it in 60 seconds
+## Quick start
 
 **Needs only Docker. No API key, no `.env`, no setup.**
 
@@ -82,7 +77,7 @@ docker compose up --build
 1. Open **http://localhost:8080**. A banner says *"Gemini key not set. Running in offline mode."* That's expected, and every feature still works.
 2. Tap **Demo Data Load Karein**. Four realistic papers appear and one is flagged red for renewal.
 3. Tap the sample chips (no typing needed): **log** → **"Papa ke tax ke kagaz kahan hain?"** → **"Mummy ke kagaz kahan hain?"** (disambiguation).
-4. Turn your volume up: every answer is spoken.
+4. Every answer is spoken aloud, so keep the volume up.
 
 <details>
 <summary>Port 8080 busy? Want to use Gemini? Open on a phone?</summary>
@@ -92,22 +87,6 @@ docker compose up --build
 - Phone on the same Wi-Fi: set `BIND_ADDRESS=0.0.0.0` (default is localhost only, since there are no accounts).
 - Data lives in the Docker volume `kaagaz-data` and survives restarts. `docker compose down -v` wipes it.
 </details>
-
----
-
-## 60-second demo script
-
-| Time | Action | What the judge sees / hears |
-|---|---|---|
-| 0:00 | Open the app | Big paper-and-ink UI, cursor already in the input box. "Runs with no key." |
-| 0:08 | **Demo Data Load Karein** | 4 papers. LIC policy red: *12 din baaki*. Tap **Sunein** under *Jaldi renew karein*. |
-| 0:18 | Dictate with Wispr Flow: *"SBI Form 15H almirah ke top shelf pe blue folder mein rakha hai"* → Enter | Spoken back: *"SBI Form 15H: Almirah, Top shelf, Blue folder. Yaad rakh liya."* Label-maker badge plus aliases. |
-| 0:28 | (optional) **Galat? Undo karein** | 10-second countdown; one tap reverts. |
-| 0:33 | Dictate: *"Papa ke tax ke kagaz kahan hain?"* | Never said "15H", yet the alias *Papa ke tax ke kagaz* is highlighted and the location is spoken. |
-| 0:43 | Chip: *"Mummy ke kagaz kahan hain?"* | *"Do kagaz mile hain… Kaunsa chahiye?"* → tap **Yahi wala** → location spoken. |
-| 0:53 | Close | "Big buttons, 7:1 contrast, every answer spoken. Kamla ji doesn't need to call her son." |
-
-📽️ Video shot list: [docs/DEMO_VIDEO.md](docs/DEMO_VIDEO.md) · 🖼️ Deck outline: [docs/PITCH.md](docs/PITCH.md)
 
 ---
 
@@ -202,7 +181,7 @@ packages/shared   schemas · documentEngine · speech · text · demo data
 apps/server       Fastify API · gemini.ts · fallbackMatcher.ts · store
 apps/web          React PWA
 e2e/              Playwright acceptance tests (A–G)
-docs/             architecture, decisions, pitch, demo video
+docs/             architecture, decisions
 ```
 
 ---
@@ -216,7 +195,7 @@ docs/             architecture, decisions, pitch, demo video
 | Accessibility | axe-core WCAG **AAA**: 0 violations |
 | CI (GitHub Actions) | typecheck → lint → tests → build → Docker key-less smoke → e2e against the container |
 | Security review | Rate limiting on matched routes, CSRF origin checks, 16 KB body limit, serialized atomic writes, key never logged or sent to the browser |
-| Judge simulation | Fresh clone + `docker compose up --build` with no `.env` → healthy, demo, log, query, undo, and restart persistence all verified |
+| Clean-clone test | Fresh clone + `docker compose up --build` with no `.env` → healthy, demo, log, query, undo, and restart persistence all verified |
 
 ---
 
