@@ -13,7 +13,7 @@ import type {
   UtteranceResponse,
 } from "@kaagaz/shared";
 
-export const REQUEST_TIMEOUT_MS = 15_000;
+export const REQUEST_TIMEOUT_MS = 25_000;
 
 export type ApiFailureKind = "network" | "timeout" | "http" | "invalid";
 
@@ -54,15 +54,23 @@ async function request<T>(
     controller.abort();
   }, REQUEST_TIMEOUT_MS);
 
+  const headers: Record<string, string> = { Accept: "application/json" };
+  const init: RequestInit = {
+    method,
+    headers,
+    signal: controller.signal,
+    cache: "no-store",
+    mode: "same-origin",
+    credentials: "same-origin",
+  };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+
   let res: Response;
   try {
-    res = await fetch(path, {
-      method,
-      headers: body === undefined ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: controller.signal,
-      cache: "no-store",
-    });
+    res = await fetch(path, init);
   } catch {
     clearTimeout(timer);
     return timedOut ? failure("timeout", null, "timeout") : failure("network", null, "network");

@@ -27,6 +27,7 @@ import type { MatchState, StatusState, StatusTone, UndoState } from "./component
 import { RenewalSection } from "./components/RenewalSection";
 import { DocumentList } from "./components/DocumentList";
 import { Footer } from "./components/Footer";
+import { focusRing } from "./ui";
 
 export const DOUBLE_TAP_GUARD_MS = 600;
 
@@ -315,7 +316,7 @@ export function App() {
     <div className="min-h-screen bg-paper bg-[linear-gradient(to_bottom,transparent_calc(100%-1px),rgb(28_24_19/0.07)_calc(100%-1px))] bg-size-[100%_2.5rem] text-ink">
       <a
         href="#main"
-        className="sr-only rounded-sm border-2 border-ink bg-card px-4 py-3 text-lg font-bold focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50"
+        className={`sr-only rounded-sm border-2 border-ink bg-card text-lg font-bold text-ink focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:inline-flex focus:min-h-14 focus:min-w-14 focus:items-center focus:px-4 focus:py-3 ${focusRing}`}
       >
         Seedha kaam par jaayein
       </a>

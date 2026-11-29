@@ -25,8 +25,8 @@ export function SampleChips({ busy, onPick }: { busy: boolean; onPick: (chip: Sa
               >
                 <Icon aria-hidden="true" className="size-6 shrink-0" strokeWidth={2.5} />
                 <span>
-                  <span className="sr-only">{chip.kind === "LOG" ? "Log karke dekhiye: " : "Poochkar dekhiye: "}</span>
                   {chip.label}
+                  <span className="sr-only">{chip.kind === "LOG" ? " (log karke dekhiye)" : " (poochkar dekhiye)"}</span>
                 </span>
               </button>
             </li>

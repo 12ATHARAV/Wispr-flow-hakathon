@@ -47,10 +47,11 @@ export function TopBar({
             data-testid="btn-text-size"
             className={btnSecondary}
             onClick={onCycleTextSize}
-            aria-label={`Akshar bada karein. Abhi ${textSize} pratishat`}
           >
             <AArrowUp aria-hidden="true" className="size-7" strokeWidth={2.5} />
-            <span aria-hidden="true">A+ {textSize}%</span>
+            <span>
+              A+ {textSize}%<span className="sr-only"> Akshar bada karein</span>
+            </span>
           </button>
           {hasDocuments ? (
             <button

@@ -91,4 +91,12 @@ describe("recordSpoken", () => {
     expect(document.documentElement.dataset.lastSpoken).toBe("Namaste");
     expect(window.__kaagazSpoken).toEqual(["Namaste"]);
   });
+
+  it("keeps only the last 20 spoken entries", () => {
+    window.__kaagazSpoken = [];
+    for (let i = 0; i < 25; i++) recordSpoken(`line ${i}`);
+    expect(window.__kaagazSpoken).toHaveLength(20);
+    expect(window.__kaagazSpoken?.[0]).toBe("line 5");
+    expect(document.documentElement.dataset.lastSpoken).toBe("line 24");
+  });
 });

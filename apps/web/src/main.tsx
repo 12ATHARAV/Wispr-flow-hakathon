@@ -8,10 +8,12 @@ import { TEXT_SIZE_KEY, readStorage } from "./lib/storage";
 applyTextSize(parseTextSize(readStorage(TEXT_SIZE_KEY)));
 
 const rootEl = document.getElementById("root");
-if (rootEl) {
-  createRoot(rootEl).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  );
+if (!rootEl) {
+  throw new Error("KaagazBolo: #root element missing from index.html");
 }
+
+createRoot(rootEl).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);

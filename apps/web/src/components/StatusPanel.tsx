@@ -152,11 +152,10 @@ export function UndoBar({
           <span>Galat? Undo karein</span>
         </span>
         <span
-          data-testid="undo-countdown"
-          aria-label={`${secs} second baaki`}
           className="inline-flex min-w-14 items-center justify-center rounded-sm border-2 border-card bg-card px-2 font-display text-3xl font-bold text-urgent"
         >
-          {secs}
+          <span data-testid="undo-countdown">{secs}</span>
+          <span className="sr-only"> second baaki</span>
         </span>
       </button>
       <div aria-hidden="true" className="h-4 w-full overflow-hidden rounded-sm border-2 border-ink bg-card">
