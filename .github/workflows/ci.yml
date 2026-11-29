@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: kaagazbolo:ci
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Secret scan
+        run: node scripts/check-secrets.mjs --all
+
+      - run: npm run typecheck
+
+      - run: npm run lint
+
+      - run: npm test
+
+      - run: npm run build
+
+  docker:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build -t "$IMAGE" .
+
+      - name: Start container (no env, key-less mode)
+        run: docker run -d --init --name kaagaz -p 8080:8080 "$IMAGE"
+
+      - name: Wait for health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/api/health > /dev/null; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "container did not become healthy"
+          docker logs kaagaz
+          exit 1
+
+      - name: Smoke test API
+        run: |
+          set -euo pipefail
+          health=$(curl -fsS http://localhost:8080/api/health)
+          echo "health: $health"
+          echo "$health" | jq -e '.ok == true' > /dev/null
+          echo "$health" | jq -e '.keys_missing | index("GEMINI_API_KEY") != null' > /dev/null
+          echo "$health" | jq -e '.llm_mode == "fallback"' > /dev/null
+
+          curl -fsS -X POST http://localhost:8080/api/demo/load \
+            | jq -e '.documents | length == 4' > /dev/null
+
+          answer=$(curl -fsS -X POST http://localhost:8080/api/utterance \
+            -H 'content-type: application/json' \
+            --data '{"text":"Papa ke tax ke kagaz kahan hain?"}')
+          echo "utterance: $answer"
+          echo "$answer" | grep -q "SBI Form 15H"
+
+          curl -fsS http://localhost:8080/ | grep -qi "<!doctype html"
+
+      - name: Container logs
+        if: always()
+        run: docker logs kaagaz || true
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f kaagaz || true
+
+  e2e:
+    needs: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Detect e2e suite
+        id: detect
+        run: |
+          if [ -n "${{ hashFiles('e2e/**') }}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No e2e/ directory; skipping Playwright."
+          fi
+
+      - uses: actions/setup-node@v7
+        if: steps.detect.outputs.present == 'true'
+        with:
+          node-version: 24
+          cache: npm
+
+      - if: steps.detect.outputs.present == 'true'
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        if: steps.detect.outputs.present == 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Build and start container
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          docker build -t "$IMAGE" .
+          docker run -d --init --name kaagaz -p 8080:8080 "$IMAGE"
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:8080/api/health > /dev/null && exit 0
+            sleep 1
+          done
+          docker logs kaagaz
+          exit 1
+
+      - name: Run Playwright
+        if: steps.detect.outputs.present == 'true'
+        env:
+          E2E_BASE_URL: http://localhost:8080
+        run: npx playwright test
+
+      - name: Upload Playwright report
+        if: failure() && steps.detect.outputs.present == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f kaagaz || true

@@ -1,0 +1,28 @@
+name: kaagazbolo
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kaagazbolo:local
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      LLM_MODE: ${LLM_MODE:-auto}
+      PORT: "8080"
+      HOST: 0.0.0.0
+      DATA_DIR: /data
+      WEB_DIST: /app/apps/web/dist
+    volumes:
+      - kaagaz-data:/data
+
+volumes:
+  kaagaz-data:
