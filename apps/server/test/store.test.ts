@@ -17,7 +17,6 @@ describe("DocumentStore", () => {
     const blocker = path.join(dir, "not-a-dir");
     await writeFile(blocker, "x", "utf8");
     const store = new DocumentStore(path.join(blocker, "data"));
-    await store.load();
     await expect(store.replaceAll(buildDemoDocuments(new Date()))).rejects.toThrow();
     expect(store.getAll()).toHaveLength(0);
     await expect(store.mutate(() => ({ documents: null, result: 42 }))).resolves.toBe(42);
