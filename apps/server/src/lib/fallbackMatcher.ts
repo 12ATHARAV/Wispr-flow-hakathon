@@ -220,6 +220,17 @@ const LEADING_NAME_FILLERS = new Set([
   "our",
   "a",
   "an",
+  "we",
+  "have",
+  "has",
+  "had",
+  "kept",
+  "keep",
+  "put",
+  "placed",
+  "stored",
+  "store",
+  "hum",
 ]);
 
 const RELATIONS: Record<string, string> = {
@@ -610,6 +621,105 @@ const LOCATION_MODIFIERS = new Set([
   "third",
 ]);
 
+const LOCATION_DESCRIPTORS = new Set([
+  ...LOCATION_MODIFIERS,
+  "loha",
+  "lohe",
+  "lohey",
+  "iron",
+  "metal",
+  "study",
+  "drawing",
+  "guest",
+  "bade",
+  "chhote",
+  "chote",
+  "purane",
+  "naye",
+  "nayi",
+  "upar",
+  "neeche",
+  "niche",
+  "pehle",
+  "doosre",
+  "dusre",
+  "teesre",
+  "kala",
+  "kale",
+  "kali",
+  "safed",
+]);
+
+function walkBackModifiers(toks: Tok[], nounIdx: number): number {
+  let start = nounIdx;
+  while (start > 1) {
+    const prev = toks[start - 1]?.lower ?? "";
+    const prev2 = toks[start - 2]?.lower ?? "";
+    if ((ADJ_SUFFIX.has(prev) || GENITIVE.has(prev)) && start - 2 >= 1 && LOCATION_DESCRIPTORS.has(prev2)) {
+      start -= 2;
+      continue;
+    }
+    if (LOCATION_DESCRIPTORS.has(prev) || ENGLISH_POSITIONAL.has(prev)) {
+      start -= 1;
+      continue;
+    }
+    if (prev === "the" && start - 2 >= 1 && ENGLISH_POSITIONAL.has(prev2)) {
+      start -= 2;
+      continue;
+    }
+    break;
+  }
+  return start;
+}
+
+const MATERIAL_DESCRIPTORS = new Set(["steel", "loha", "lohe", "lohey", "iron", "metal", "lakdi", "wooden", "plastic", "godrej"]);
+
+const PARTICIPLES = new Set([
+  "lipte",
+  "lipta",
+  "lipti",
+  "lapete",
+  "lapeta",
+  "lapeti",
+  "bandhe",
+  "bandha",
+  "bandhi",
+  "pade",
+  "pada",
+  "padi",
+  "rakhe",
+  "rakha",
+  "rakhi",
+  "dabe",
+  "daba",
+  "dabi",
+  "chhupa",
+  "chhupe",
+  "chhupi",
+  "sambhal",
+  "sambhale",
+]);
+const PARTICIPLE_AUX = new Set(["hue", "hua", "hui", "huye", "huwe", "huwa", "kar", "ke"]);
+const ENGLISH_SEPARATORS = new Set(["of", "in", "inside", "into", "on", "at", "within"]);
+const ENGLISH_POSITIONAL = new Set(["under", "behind", "above", "below", "beside", "near", "underneath"]);
+const HINDI_POSTPOSITIONS = new Set(["mein", "me", "main", "pe", "par", "ke", "ki", "ka", "andar"]);
+
+function stripParticiples(toks: Tok[]): Tok[] {
+  const out: Tok[] = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (!t) continue;
+    const next = toks[i + 1];
+    if (PARTICIPLES.has(t.lower) && (next === undefined || PARTICIPLE_AUX.has(next.lower) || FILLERS.has(next.lower))) {
+      if (next && PARTICIPLE_AUX.has(next.lower)) i += 1;
+      continue;
+    }
+    if (PARTICIPLE_AUX.has(t.lower) && t.lower.startsWith("hu")) continue;
+    out.push(t);
+  }
+  return out;
+}
+
 const ALMIRAH_SPELLINGS = new Set(["almari", "alamari", "almaari", "alamaari", "almira", "almirah"]);
 
 function findLocationStart(toks: Tok[]): number {
@@ -623,16 +733,15 @@ function findLocationStart(toks: Tok[]): number {
       const next = toks[i + 1];
       found = next === undefined || GENITIVE.has(next.lower) || SEGMENT_BREAKS.has(next.lower) || FILLERS.has(next.lower);
     }
-    if (found) {
-      let start = i;
-      while (start > 1 && LOCATION_MODIFIERS.has(toks[start - 1]?.lower ?? "")) start--;
-      return start;
-    }
+    if (found) return walkBackModifiers(toks, i);
   }
   return -1;
 }
 
-function buildLocationSegments(toks: Tok[]): string[] {
+function buildLocationSegments(rawToks: Tok[]): string[] {
+  const toks = stripParticiples(rawToks);
+  const englishMode =
+    toks.some((t) => ENGLISH_SEPARATORS.has(t.lower)) && !toks.some((t) => HINDI_POSTPOSITIONS.has(t.lower));
   const segments: string[] = [];
   let cur: string[] = [];
   const flush = () => {
@@ -645,6 +754,9 @@ function buildLocationSegments(toks: Tok[]): string[] {
     const next = toks[i + 1];
     const afterNext = toks[i + 2];
     if (GENITIVE.has(t.lower)) {
+      if (next && cur.length > 0 && cur.every((w) => MATERIAL_DESCRIPTORS.has(w)) && isLocationNoun(next.lower)) {
+        continue;
+      }
       if (next && POSITIONAL.has(next.lower) && !(afterNext && ADJ_SUFFIX.has(afterNext.lower)) && cur.length > 0) {
         cur.push(t.lower, next.lower);
         flush();
@@ -665,7 +777,12 @@ function buildLocationSegments(toks: Tok[]): string[] {
       }
       continue;
     }
-    if (SEGMENT_BREAKS.has(t.lower)) {
+    if (ENGLISH_POSITIONAL.has(t.lower)) {
+      flush();
+      cur.push(t.lower);
+      continue;
+    }
+    if (SEGMENT_BREAKS.has(t.lower) || (englishMode && ENGLISH_SEPARATORS.has(t.lower))) {
       flush();
       continue;
     }
@@ -673,7 +790,7 @@ function buildLocationSegments(toks: Tok[]): string[] {
     cur.push(formatLocationToken(t.raw));
   }
   flush();
-  return segments;
+  return englishMode ? segments.reverse() : segments;
 }
 
 function stripEdges(toks: Tok[], leading: ReadonlySet<string>, trailing: ReadonlySet<string>): Tok[] {

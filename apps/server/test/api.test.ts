@@ -469,6 +469,39 @@ describe("concurrency and robustness", () => {
   });
 });
 
+describe("offline log then natural query (years later)", () => {
+  it("finds each logged paper and speaks its stored location", async () => {
+    const { app } = await setup();
+    const cases: [string, string, string][] = [
+      [
+        "Ghar ki registry ke kagaz loha wale trunk mein laal kapde mein lipte hue hain",
+        "ghar ke kagaz kahan hain",
+        "Loha wale trunk, Laal kapde",
+      ],
+      ["Maine pension ki file study table ke drawer mein rakhi hai", "pension wali file kahan hai", "Study table, Drawer"],
+      ["I kept my PAN card in the first drawer of the wardrobe", "PAN card kahan hai", "Wardrobe, First drawer"],
+      ["Aadhaar card almari ke pehle shelf mein rakha hai", "Aadhar kahan rakha hai?", "Almirah, Pehle shelf"],
+      [
+        "Passport bedroom ki almari mein neeche wale drawer mein rakha hai",
+        "mera passport kidhar hai",
+        "Bedroom, Almirah, Neeche wale drawer",
+      ],
+    ];
+    const ids: string[] = [];
+    for (const [logText] of cases) {
+      const body = parseUtterance((await postUtterance(app, logText)).body);
+      expect(body.intent).toBe("LOG");
+      ids.push(body.log?.document.id ?? "");
+    }
+    for (const [i, [, query, spoken]] of cases.entries()) {
+      const body = parseUtterance((await postUtterance(app, query)).body);
+      expect(body.intent).toBe("QUERY");
+      expect(body.query?.matches.map((m) => m.id)).toEqual([ids[i]]);
+      expect(body.spoken_text).toContain(spoken);
+    }
+  });
+});
+
 describe("location grounding", () => {
   it("requires every segment to be grounded", () => {
     const utt = "SBI Form 15H almari ke top shelf pe blue folder mein rakha hai";

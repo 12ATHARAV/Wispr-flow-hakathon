@@ -114,6 +114,33 @@ describe("parseLog", () => {
   });
 });
 
+describe("parseLog name/location splitting", () => {
+  it.each([
+    [
+      "Ghar ki registry ke kagaz loha wale trunk mein laal kapde mein lipte hue hain",
+      "Ghar ki Registry ke Kagaz",
+      "Loha wale trunk > Laal kapde",
+    ],
+    ["Maine pension ki file study table ke drawer mein rakhi hai", "Pension ki File", "Study table > Drawer"],
+    ["I kept my PAN card in the first drawer of the wardrobe", "PAN Card", "Wardrobe > First drawer"],
+    ["Aadhaar card almari ke pehle shelf mein rakha hai", "Aadhaar Card", "Almirah > Pehle shelf"],
+    [
+      "Passport bedroom ki almari mein neeche wale drawer mein rakha hai",
+      "Passport",
+      "Bedroom > Almirah > Neeche wale drawer",
+    ],
+    [ACCEPTANCE_A, "SBI Form 15H", "Almirah > Top shelf > Blue folder"],
+    [RATION_CORRECTION, "Ration Card", "Kitchen > Drawer > Blue folder"],
+    ["I have kept the passport under the bed", "Passport", "Under bed"],
+    ["Voter card steel ki almari mein rakha hai", "Voter Card", "Steel almirah"],
+    ["Bima ki policy dabbe mein bandhi hui hai", "Bima ki Policy", "Dabbe"],
+  ])("%s", (text, name, location) => {
+    const r = parseLog(text, NOW);
+    expect(r.canonical_name).toBe(name);
+    expect(r.physical_location).toBe(location);
+  });
+});
+
 describe("categorize and aliases", () => {
   it.each([
     ["SBI Form 15H", "Tax & Banking"],
