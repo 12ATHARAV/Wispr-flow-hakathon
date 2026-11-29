@@ -1,0 +1,40 @@
+{
+  "name": "kaagazbolo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "KaagazBolo: voice-first Hinglish PWA that remembers where your important papers are kept.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "packages/shared",
+    "apps/server",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w @kaagaz/server",
+    "dev:web": "npm run dev -w @kaagaz/web",
+    "build": "npm run build -w @kaagaz/web && npm run build -w @kaagaz/server",
+    "start": "npm run start -w @kaagaz/server",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "check-secrets": "node scripts/check-secrets.mjs",
+    "hooks:install": "git config core.hooksPath .githooks"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.14.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}
