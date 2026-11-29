@@ -129,7 +129,7 @@ jobs:
         if: steps.detect.outputs.present == 'true'
         run: |
           docker build -t "$IMAGE" .
-          docker run -d --init --name kaagaz -p 8080:8080 "$IMAGE"
+          docker run -d --init --name kaagaz -p 8080:8080 -e RATE_LIMIT_MAX=100000 "$IMAGE"
           for i in $(seq 1 60); do
             curl -fsS http://localhost:8080/api/health > /dev/null && exit 0
             sleep 1
