@@ -79,7 +79,7 @@ export function buildSystemPrompt(now: Date): string {
     "- physical_location: a clean path from biggest to smallest container, joined with ' > ', Roman script, first letter of each segment capitalized, e.g. 'Almirah > Top shelf > Blue folder'. Use only places the user mentioned. Drop verbs and postpositions (ke, mein, pe, rakha hai).",
     "- Resolve self-corrections: 'red nahi blue folder' means 'Blue folder'; 'X, sorry Y' or 'X matlab Y' means Y.",
     "- expiry_or_renewal: YYYY-MM-DD only if the user stated a renewal/expiry/validity date; otherwise null. Never invent dates.",
-    "- hinglish_aliases: 4 to 6 short colloquial Hinglish phrases a family member would actually say when looking for this paper, e.g. owner relation if mentioned ('Papa ke tax ke kagaz'), purpose words ('tax ke kagaz', 'bima ke kagaz', 'bijli ka bill'), common short names ('TDS form').",
+    "- hinglish_aliases: 4 to 6 short colloquial Hinglish phrases a family member would actually say when looking for this paper WITHOUT knowing its official name. Describe its PURPOSE/TOPIC, not spelling variants of the name. Include: the topic ('tax ke kagaz', 'bima ke kagaz', 'bijli ka bill'), what it is for ('senior citizen tax exemption', 'pension tax paper'), common short names ('TDS form'), and the owner relation if mentioned ('Papa ke tax ke kagaz'). Example: 'SBI Form 15H' -> ['tax ke kagaz', 'TDS form', 'senior citizen tax exemption', 'pension tax paper', 'bank ka tax form'].",
     "",
     "For QUERY (set log to null):",
     "- matched_ids: ids ONLY from the DOCUMENTS JSON given below; never invent ids. Match by meaning, owner relation and aliases, not just exact words.",
@@ -107,9 +107,9 @@ export function sanitizeUtterance(text: string): string {
 export function buildUserContent(input: Omit<LlmClassifyInput, "now">): string {
   const docs = input.documents.slice(0, MAX_DOCUMENTS_IN_PROMPT).map((d) => ({
     id: d.id,
-    canonical_name: d.canonical_name,
+    canonical_name: sanitizeUtterance(d.canonical_name),
     category: d.category,
-    hinglish_aliases: d.hinglish_aliases,
+    hinglish_aliases: d.hinglish_aliases.map(sanitizeUtterance).filter((a) => a.length > 0),
   }));
   const lines: string[] = [];
   if (input.mode === "LOG" || input.mode === "QUERY") {
@@ -125,7 +125,7 @@ export function buildUserContent(input: Omit<LlmClassifyInput, "now">): string {
 }
 
 // httpOptions.timeout is forwarded to the API as a server deadline, which rejects values under 10 s,
-// so the 8 s budget is enforced client-side with an AbortController instead.
+// so per-attempt and overall budgets are enforced client-side with an AbortController instead.
 export function buildGenerateConfig(now: Date, abortSignal?: AbortSignal): GenerateContentConfig {
   const config: GenerateContentConfig = {
     systemInstruction: buildSystemPrompt(now),
@@ -139,28 +139,38 @@ export function buildGenerateConfig(now: Date, abortSignal?: AbortSignal): Gener
   return config;
 }
 
+export type LlmErrorKind = "timeout" | "http" | "invalid_json" | "empty" | "aborted" | "network" | "invalid_output";
+
 export class LlmError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly kind: LlmErrorKind = "network",
+    readonly status: number | null = null,
+  ) {
     super(message);
     this.name = "LlmError";
   }
 }
 
-function describeLlmError(err: unknown): string {
-  if (err instanceof LlmError) return err.message;
+function httpStatus(err: unknown): number | null {
   if (typeof err === "object" && err !== null && "status" in err) {
     const status = (err as { status: unknown }).status;
-    if (typeof status === "number") return `Gemini request failed (HTTP ${status})`;
+    if (typeof status === "number") return status;
   }
-  if (err instanceof Error && err.name === "AbortError") return "Gemini request aborted";
-  return "Gemini request failed";
+  return null;
+}
+
+export function toLlmError(err: unknown): LlmError {
+  if (err instanceof LlmError) return err;
+  const status = httpStatus(err);
+  if (status !== null) return new LlmError(`Gemini request failed (HTTP ${status})`, "http", status);
+  if (err instanceof Error && err.name === "AbortError") return new LlmError("Gemini request aborted", "aborted");
+  return new LlmError("Gemini request failed", "network");
 }
 
 export function isRetryable(err: unknown): boolean {
-  if (typeof err === "object" && err !== null && "status" in err) {
-    const status = (err as { status: unknown }).status;
-    if (typeof status === "number" && status >= 400 && status < 500 && status !== 408) return false;
-  }
+  const status = err instanceof LlmError ? err.status : httpStatus(err);
+  if (status !== null && status >= 400 && status < 500 && status !== 408) return false;
   return true;
 }
 
@@ -168,13 +178,22 @@ export interface GenerateFn {
   (params: { model: string; contents: string; config: GenerateContentConfig }): Promise<{ text: string | undefined }>;
 }
 
+export const GEMINI_TOTAL_BUDGET_MS = 12_000;
+export const GEMINI_MIN_RETRY_MS = 4_000;
+
 export function createGeminiClient(opts: {
   apiKey: string;
   model: string;
   timeoutMs?: number;
+  totalBudgetMs?: number;
+  minRetryMs?: number;
   generate?: GenerateFn;
+  now?: () => number;
 }): LlmClient {
   const timeoutMs = opts.timeoutMs ?? GEMINI_TIMEOUT_MS;
+  const totalBudgetMs = opts.totalBudgetMs ?? GEMINI_TOTAL_BUDGET_MS;
+  const minRetryMs = opts.minRetryMs ?? GEMINI_MIN_RETRY_MS;
+  const clock = opts.now ?? Date.now;
   let generate: GenerateFn;
   if (opts.generate) {
     generate = opts.generate;
@@ -186,14 +205,14 @@ export function createGeminiClient(opts: {
     };
   }
 
-  async function attempt(input: LlmClassifyInput): Promise<unknown> {
+  async function attempt(input: LlmClassifyInput, limitMs: number): Promise<unknown> {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        reject(new LlmError("Gemini request timed out", "timeout"));
         controller.abort();
-        reject(new LlmError("Gemini request timed out"));
-      }, timeoutMs);
+      }, limitMs);
     });
     try {
       const res = await Promise.race([
@@ -205,11 +224,13 @@ export function createGeminiClient(opts: {
         timeout,
       ]);
       const text = res.text;
-      if (typeof text !== "string" || text.trim() === "") throw new LlmError("Gemini returned an empty response");
+      if (typeof text !== "string" || text.trim() === "") {
+        throw new LlmError("Gemini returned an empty response", "empty");
+      }
       try {
         return JSON.parse(text) as unknown;
       } catch {
-        throw new LlmError("Gemini returned invalid JSON");
+        throw new LlmError("Gemini returned invalid JSON", "invalid_json");
       }
     } finally {
       if (timer) clearTimeout(timer);
@@ -219,14 +240,16 @@ export function createGeminiClient(opts: {
   return {
     mode: "gemini",
     async classify(input) {
+      const deadline = clock() + totalBudgetMs;
       try {
-        return await attempt(input);
+        return await attempt(input, Math.min(timeoutMs, totalBudgetMs));
       } catch (firstErr) {
-        if (!isRetryable(firstErr)) throw new LlmError(describeLlmError(firstErr));
+        const remaining = deadline - clock();
+        if (!isRetryable(firstErr) || remaining < minRetryMs) throw toLlmError(firstErr);
         try {
-          return await attempt(input);
+          return await attempt(input, Math.min(timeoutMs, remaining));
         } catch (err) {
-          throw new LlmError(describeLlmError(err));
+          throw toLlmError(err);
         }
       }
     },

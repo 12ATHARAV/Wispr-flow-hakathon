@@ -27,6 +27,12 @@ function cloneDocs(docs: readonly DocumentRecord[]): DocumentRecord[] {
   return docs.map((d) => ({ ...d, hinglish_aliases: [...d.hinglish_aliases] }));
 }
 
+export interface MutationResult<T> {
+  documents: DocumentRecord[] | null;
+  result: T;
+  commit?: () => void;
+}
+
 export class StoreFullError extends Error {
   constructor() {
     super(`Store is limited to ${MAX_DOCUMENTS} documents`);
@@ -87,14 +93,28 @@ export class DocumentStore {
     return this.docs.length;
   }
 
+  async mutate<T>(fn: (current: DocumentRecord[]) => MutationResult<T> | Promise<MutationResult<T>>): Promise<T> {
+    const run = this.queue.then(async () => {
+      const outcome = await fn(cloneDocs(this.docs));
+      if (outcome.documents !== null) {
+        if (outcome.documents.length > MAX_DOCUMENTS) throw new StoreFullError();
+        const next = cloneDocs(outcome.documents);
+        const payload: StoreFile = { version: 1, documents: next };
+        await this.writeAtomic(`${JSON.stringify(payload, null, 2)}\n`);
+        this.docs = next;
+      }
+      outcome.commit?.();
+      return outcome.result;
+    });
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   async replaceAll(docs: readonly DocumentRecord[]): Promise<void> {
-    if (docs.length > MAX_DOCUMENTS) throw new StoreFullError();
-    this.docs = cloneDocs(docs);
-    const payload: StoreFile = { version: 1, documents: cloneDocs(docs) };
-    const json = `${JSON.stringify(payload, null, 2)}\n`;
-    const write = this.queue.then(() => this.writeAtomic(json));
-    this.queue = write.catch(() => undefined);
-    await write;
+    await this.mutate(() => ({ documents: [...docs], result: undefined }));
   }
 
   async flush(): Promise<void> {

@@ -103,6 +103,8 @@ const WEAK_LOCATION_NOUNS = ["box", "bag", "safe", "folder", "file", "cover", "t
 const STRONG_SET = new Set(STRONG_LOCATION_NOUNS);
 const WEAK_SET = new Set(WEAK_LOCATION_NOUNS);
 
+export const NO_LOCATION_PLACEHOLDER = "Jagah nahi batayi";
+
 export const LOCATION_NOUNS: ReadonlySet<string> = new Set([...STRONG_LOCATION_NOUNS, ...WEAK_LOCATION_NOUNS]);
 
 const POSITIONAL = new Set(["upar", "neeche", "niche", "peeche", "piche", "paas", "pass", "bagal", "saamne", "samne", "beech", "kone"]);
@@ -1015,6 +1017,14 @@ export function buildAliases(params: {
   return dedupeAliases(candidates, MAX_ALIASES);
 }
 
+export function keywordAliases(name: string, text = ""): string[] {
+  const nameNorm = ` ${normalizeText(name)} `;
+  const fullNorm = ` ${normalizeText(`${name} ${text}`)} `;
+  const matched = ALIAS_RULES.filter((r) => r.test(nameNorm));
+  const rules = matched.length > 0 ? matched : ALIAS_RULES.filter((r) => r.test(fullNorm)).slice(0, 1);
+  return rules.flatMap((r) => r.aliases);
+}
+
 export function topUpAliases(aliases: readonly string[], extra: readonly string[]): string[] {
   const base = dedupeAliases(aliases, MAX_ALIASES);
   if (base.length >= MIN_ALIASES) return base;
@@ -1074,7 +1084,7 @@ export function parseLog(text: string, now: Date): ParsedLog {
   if (!canonical) canonical = owner ? `${owner} ka kagaz` : "Kagaz";
 
   let location = normalizeLocation(buildLocationSegments(locToks).join(" > ")).slice(0, 200).trim();
-  if (!location) location = "Jagah nahi batayi";
+  if (!location) location = NO_LOCATION_PLACEHOLDER;
 
   const category = categorize(canonical, text);
   const aliases = buildAliases({ name: canonical, category, owner, text });

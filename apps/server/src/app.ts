@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import Fastify from "fastify";
@@ -30,7 +30,7 @@ import type { AppConfig } from "./config";
 import { createGeminiClient } from "./lib/gemini";
 import type { LlmClient } from "./lib/gemini";
 import { createMockLlm } from "./lib/mockLlm";
-import { PipelineError, processUtterance } from "./lib/pipeline";
+import { PipelineError, applyLog, processUtterance } from "./lib/pipeline";
 import { DocumentStore, StoreFullError } from "./lib/store";
 
 export interface BuildAppOptions {
@@ -81,9 +81,44 @@ function redact(value: string | undefined, secret: string): string | undefined {
   return value.split(secret).join("[REDACTED]");
 }
 
-function isApiPath(url: string): boolean {
-  const p = url.split("?")[0] ?? "";
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function isApiPathname(p: string): boolean {
   return p === "/api" || p.startsWith("/api/");
+}
+
+function isApiPath(url: string): boolean {
+  return isApiPathname(safeDecode(url.split("?")[0] ?? ""));
+}
+
+function isApiRequest(req: FastifyRequest): boolean {
+  const route = req.routeOptions.url;
+  if (route !== undefined && route !== "/*") return isApiPathname(route);
+  return isApiPath(req.url);
+}
+
+function firstHeader(req: FastifyRequest, name: string): string | undefined {
+  const value = req.headers[name];
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+function tokensEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ab.length !== bb.length) return false;
+  return timingSafeEqual(ab, bb);
+}
+
+interface LlmFailureState {
+  kind: string;
+  status: number | null;
 }
 
 function createLlm(config: AppConfig): LlmClient | null {
@@ -133,7 +168,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   });
 
   const defaultJsonParser = app.getDefaultJsonParser("error", "error");
-  app.removeContentTypeParser("application/json");
+  app.removeContentTypeParser(["application/json", "text/plain"]);
   app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
     const text = typeof body === "string" ? body : body.toString("utf8");
     if (text.trim() === "") {
@@ -142,8 +177,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     }
     defaultJsonParser(req, text, done);
   });
-  app.addContentTypeParser("*", { parseAs: "string" }, (_req, _body, done) => {
-    done(null, undefined);
+  app.addContentTypeParser("*", { parseAs: "string" }, (_req, body, done) => {
+    const text = typeof body === "string" ? body : body.toString("utf8");
+    if (text.trim() === "") {
+      done(null, undefined);
+      return;
+    }
+    done(new HttpError(415, "unsupported_media_type", "JSON bhejiye (Content-Type: application/json)."), undefined);
   });
 
   const store = new DocumentStore(config.dataDir, {
@@ -154,6 +194,33 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   app.decorate("documentStore", store);
 
   let undo: UndoSnapshot | null = null;
+  let lastLlmFailure: LlmFailureState | null = null;
+  const clearUndo = () => {
+    undo = null;
+  };
+
+  app.addHook("onRequest", async (req) => {
+    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return;
+    if (!isApiRequest(req)) return;
+    const site = firstHeader(req, "sec-fetch-site");
+    if (site !== undefined && site !== "same-origin" && site !== "none") {
+      throw new HttpError(403, "forbidden_origin", "Yeh request doosri website se aayi hai, isliye roki gayi.");
+    }
+    const origin = firstHeader(req, "origin");
+    if (origin !== undefined) {
+      let originHost: string | null;
+      try {
+        originHost = new URL(origin).host;
+      } catch {
+        originHost = null;
+      }
+      const forwarded = config.trustProxy ? firstHeader(req, "x-forwarded-host")?.split(",")[0]?.trim() : undefined;
+      const expected = forwarded || firstHeader(req, "host");
+      if (!originHost || !expected || originHost.toLowerCase() !== expected.toLowerCase()) {
+        throw new HttpError(403, "forbidden_origin", "Yeh request doosri website se aayi hai, isliye roki gayi.");
+      }
+    }
+  });
 
   app.addHook("onSend", async (req, reply, payload) => {
     reply.header("X-Content-Type-Options", "nosniff");
@@ -161,7 +228,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     reply.header("X-Frame-Options", "DENY");
     reply.header("Permissions-Policy", "microphone=(self)");
     reply.header("Content-Security-Policy", CSP);
-    if (isApiPath(req.url)) reply.header("Cache-Control", "no-store");
+    if (isApiRequest(req)) reply.header("Cache-Control", "no-store");
     return payload;
   });
 
@@ -224,7 +291,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     global: true,
     max: config.rateLimitMax,
     timeWindow: 60_000,
-    allowList: (req) => !isApiPath(req.url) || (req.url.split("?")[0] ?? "") === "/api/health",
+    allowList: (req) => {
+      const route = req.routeOptions.url ?? "";
+      return !route.startsWith("/api/") || route === "/api/health";
+    },
   });
 
   const documentsResponse = (): DocumentsResponse => {
@@ -232,19 +302,25 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     return { today: todayInZone(now), documents: toDocumentViews(store.getAll(), now) };
   };
 
+  const healthMessage = (keyMissing: boolean): string => {
+    if (config.llmMode === "mock") return "Mock LLM mode (tests).";
+    if (keyMissing) return "Gemini key not set. Running in offline mode.";
+    if (config.llmMode === "fallback") return "Offline matcher mode (LLM_MODE=fallback).";
+    if (lastLlmFailure) {
+      const label = lastLlmFailure.status !== null ? `HTTP ${lastLlmFailure.status}` : lastLlmFailure.kind;
+      return `Gemini key set, lekin pichhli call fail hui (${label}). Offline matcher use ho raha hai.`;
+    }
+    return "Gemini connected.";
+  };
+
   app.get("/api/health", async (): Promise<HealthResponse> => {
     const keyMissing = config.geminiApiKey.length === 0;
-    let message: string;
-    if (config.llmMode === "mock") message = "Mock LLM mode (tests).";
-    else if (keyMissing) message = "Gemini key not set. Running in offline mode.";
-    else if (config.llmMode === "fallback") message = "Offline matcher mode (LLM_MODE=fallback).";
-    else message = "Gemini connected.";
     return {
       ok: true,
       llm_mode: config.llmMode,
       model: config.llmMode === "gemini" ? config.geminiModel : null,
       keys_missing: keyMissing ? ["GEMINI_API_KEY"] : [],
-      message,
+      message: healthMessage(keyMissing),
       version: config.version,
       documents: store.count(),
       today: todayInZone(clock()),
@@ -254,31 +330,28 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   app.get("/api/documents", async (): Promise<DocumentsResponse> => documentsResponse());
 
   app.delete("/api/documents", async (): Promise<DocumentsResponse> => {
-    await store.replaceAll([]);
-    undo = null;
+    await store.mutate(() => ({ documents: [], result: undefined, commit: clearUndo }));
     return documentsResponse();
   });
 
   app.delete<{ Params: { id: string } }>("/api/documents/:id", async (req): Promise<DocumentsResponse> => {
-    const docs = store.getAll();
-    const next = docs.filter((d) => d.id !== req.params.id);
-    if (next.length === docs.length) {
-      throw new HttpError(404, "not_found", "Yeh kagaz nahi mila.");
-    }
-    await store.replaceAll(next);
-    undo = null;
+    await store.mutate((current) => {
+      const next = current.filter((d) => d.id !== req.params.id);
+      if (next.length === current.length) {
+        throw new HttpError(404, "not_found", "Yeh kagaz nahi mila.");
+      }
+      return { documents: next, result: undefined, commit: clearUndo };
+    });
     return documentsResponse();
   });
 
   app.post("/api/demo/load", async (): Promise<DocumentsResponse> => {
-    await store.replaceAll(buildDemoDocuments(clock()));
-    undo = null;
+    await store.mutate(() => ({ documents: buildDemoDocuments(clock()), result: undefined, commit: clearUndo }));
     return documentsResponse();
   });
 
   app.post("/api/demo/reset", async (): Promise<DocumentsResponse> => {
-    await store.replaceAll([]);
-    undo = null;
+    await store.mutate(() => ({ documents: [], result: undefined, commit: clearUndo }));
     return documentsResponse();
   });
 
@@ -289,32 +362,47 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     }
     const { text, mode } = parsed.data;
     const started = Date.now();
-    const now = clock();
-    const before = store.getAll();
     const result = await processUtterance({
       text,
       mode,
-      documents: before,
-      now,
+      documents: store.getAll(),
+      now: clock(),
       llmMode: config.llmMode,
       llm: llm ?? undefined,
     });
+    if (llm) {
+      lastLlmFailure = result.llmError ? { kind: result.llmError.kind, status: result.llmError.status } : null;
+    }
 
     let log: UtteranceResponse["log"] = null;
+    let spoken = result.spoken_text;
+    let display = result.display_text;
     if (result.log) {
-      await store.replaceAll(result.log.documents);
-      const snapshot = createUndoSnapshot({
-        token: randomUUID(),
-        previousDocuments: before,
-        documentId: result.log.document.id,
-        canonicalName: result.log.document.canonical_name,
-        nowMs: now.getTime(),
+      const pending = result.log.record;
+      const applied = await store.mutate((current) => {
+        const at = clock();
+        const outcome = applyLog(current, pending, at);
+        const snapshot = createUndoSnapshot({
+          token: randomUUID(),
+          previousDocuments: current,
+          documentId: outcome.document.id,
+          canonicalName: outcome.document.canonical_name,
+          nowMs: at.getTime(),
+        });
+        return {
+          documents: outcome.documents,
+          result: { outcome, snapshot, at },
+          commit: () => {
+            undo = snapshot;
+          },
+        };
       });
-      undo = snapshot;
+      spoken = applied.outcome.spoken_text;
+      display = applied.outcome.display_text;
       log = {
-        document: toDocumentView(result.log.document, now),
-        updated_existing: result.log.updatedExisting,
-        undo: { token: snapshot.token, expires_at: new Date(snapshot.expiresAtMs).toISOString() },
+        document: toDocumentView(applied.outcome.document, applied.at),
+        updated_existing: applied.outcome.updatedExisting,
+        undo: { token: applied.snapshot.token, expires_at: new Date(applied.snapshot.expiresAtMs).toISOString() },
       };
     }
 
@@ -325,18 +413,19 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
         intent: result.intent,
         llm_mode: config.llmMode,
         llm_failed: result.llmFailed,
-        llm_error: result.llmError === null ? undefined : redact(result.llmError, secret),
+        llm_error: result.llmError === null ? undefined : redact(result.llmError.message, secret),
         match_type: result.query?.match_type ?? null,
         latency_ms: Date.now() - started,
       },
       "utterance processed",
     );
 
+    const now = clock();
     return {
       intent: result.intent,
       llm_mode: config.llmMode,
-      spoken_text: result.spoken_text,
-      display_text: result.display_text,
+      spoken_text: spoken,
+      display_text: display,
       notice: result.notice,
       log,
       query: result.query,
@@ -349,20 +438,21 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     if (!parsed.success) {
       throw new HttpError(400, "validation_error", "Undo token chahiye.");
     }
-    const now = clock();
-    if (!isUndoValid(undo, parsed.data.token, now.getTime())) {
-      throw new HttpError(410, "undo_expired", "Undo ka samay nikal gaya (10 second).");
-    }
-    const snapshot = undo;
-    await store.replaceAll(snapshot.previousDocuments);
-    undo = null;
+    const token = parsed.data.token;
+    const snapshot = await store.mutate(() => {
+      const current = undo;
+      const nowMs = clock().getTime();
+      if (!current || !tokensEqual(current.token, token) || !isUndoValid(current, current.token, nowMs)) {
+        throw new HttpError(410, "undo_expired", "Undo ka samay nikal gaya (10 second).");
+      }
+      return { documents: current.previousDocuments, result: current, commit: clearUndo };
+    });
     return {
       undone: true,
       spoken_text: buildUndoSpeech(snapshot.canonicalName),
-      documents: toDocumentViews(store.getAll(), now),
+      documents: toDocumentViews(store.getAll(), clock()),
     };
   });
-
   const indexFile = path.join(config.webDist, "index.html");
   const hasWebBuild = existsSync(indexFile);
 

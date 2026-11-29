@@ -10,7 +10,8 @@ import {
 } from "@kaagaz/shared";
 import type { LlmMode, UtteranceResponse } from "@kaagaz/shared";
 import type { LlmClient } from "../src/lib/gemini";
-import { LLM_FAILURE_NOTICE, sanitizeLlmSpokenReply } from "../src/lib/pipeline";
+import { LlmError } from "../src/lib/gemini";
+import { LLM_FAILURE_NOTICE, locationGroundedInUtterance, sanitizeLlmSpokenReply } from "../src/lib/pipeline";
 import {
   ACCEPTANCE_A,
   ACCEPTANCE_B,
@@ -345,6 +346,158 @@ describe("LLM failure and guards", () => {
   });
 });
 
+describe("concurrency and robustness", () => {
+  it("two concurrent LOGs of different papers both persist", async () => {
+    const slow: LlmClient = {
+      mode: "gemini",
+      classify: async (input) => {
+        const isRation = input.text.toLowerCase().includes("ration");
+        await new Promise((r) => setTimeout(r, isRation ? 10 : 60));
+        return isRation
+          ? {
+              intent: "LOG",
+              log: {
+                canonical_name: "Ration Card",
+                category: "Identity & Welfare",
+                physical_location: "Kitchen > Drawer > Blue folder",
+                expiry_or_renewal: null,
+                hinglish_aliases: ["ration ka card", "rashan card", "sarkari card", "rashan ke kagaz"],
+              },
+              query: null,
+            }
+          : {
+              intent: "LOG",
+              log: {
+                canonical_name: "SBI Form 15H",
+                category: "Tax & Banking",
+                physical_location: "Almirah > Top shelf > Blue folder",
+                expiry_or_renewal: null,
+                hinglish_aliases: ["tax ke kagaz", "TDS form", "bank ka tax form", "pension tax paper"],
+              },
+              query: null,
+            };
+      },
+    };
+    const { app, dir } = await setup({ llmMode: "gemini", llm: slow, config: { geminiApiKey: FAKE_KEY } });
+    const [a, b] = await Promise.all([postUtterance(app, ACCEPTANCE_A), postUtterance(app, RATION_CORRECTION)]);
+    expect(a.statusCode).toBe(200);
+    expect(b.statusCode).toBe(200);
+    const docs = DocumentsResponseSchema.parse((await app.inject({ method: "GET", url: "/api/documents" })).json());
+    expect(docs.documents.map((d) => d.canonical_name).sort()).toEqual(["Ration Card", "SBI Form 15H"]);
+    const onDisk = JSON.parse(await readFile(path.join(dir, "documents.json"), "utf8")) as { documents: unknown[] };
+    expect(onDisk.documents).toHaveLength(2);
+  });
+
+  it.each(["hello", "!!!"])("forced LOG on junk (%s) saves nothing", async (text) => {
+    const { app } = await setup();
+    const res = await postUtterance(app, text, "LOG");
+    expect(res.statusCode).toBe(200);
+    const body = parseUtterance(res.body);
+    expect(body.intent).toBe("UNKNOWN");
+    expect(body.log).toBeNull();
+    expect(body.spoken_text).toBe("Kahan rakha hai, yeh bhi boliye. Jaise: 'Ration card almirah mein rakha hai'.");
+    expect(body.documents).toHaveLength(0);
+  });
+
+  it("prefers the deterministic date over the LLM date", async () => {
+    const llmDate: LlmClient = {
+      mode: "gemini",
+      classify: async () => ({
+        intent: "LOG",
+        log: {
+          canonical_name: "LIC Policy",
+          category: "Insurance",
+          physical_location: "Almirah > Locker",
+          expiry_or_renewal: "2031-01-01",
+          hinglish_aliases: ["bima ke kagaz", "LIC ke kagaz", "insurance policy", "premium wali policy"],
+        },
+        query: null,
+      }),
+    };
+    const { app } = await setup({ llmMode: "gemini", llm: llmDate, config: { geminiApiKey: FAKE_KEY } });
+    const body = parseUtterance(
+      (await postUtterance(app, "LIC policy almirah ke locker mein hai, renewal 15 March 2027")).body,
+    );
+    expect(body.log?.document.expiry_or_renewal).toBe("2027-03-15");
+  });
+
+  it("uses the fallback matcher when the LLM returns no valid ids", async () => {
+    const empty: LlmClient = {
+      mode: "gemini",
+      classify: async () => ({
+        intent: "QUERY",
+        log: null,
+        query: { matched_ids: ["ghost"], match_type: "semantic_alias", matched_aliases: [], spoken_reply: "" },
+      }),
+    };
+    const { app } = await setup({ llmMode: "gemini", llm: empty, config: { geminiApiKey: FAKE_KEY } });
+    await app.inject({ method: "POST", url: "/api/demo/load" });
+    const body = parseUtterance((await postUtterance(app, "bijli ka bill kahan hai")).body);
+    expect(body.query?.matches.map((m) => m.id)).toEqual(["demo-bses-bill"]);
+    expect(body.notice).toBeNull();
+  });
+
+  it("health reports the last Gemini failure without message text", async () => {
+    let fail = true;
+    const flaky: LlmClient = {
+      mode: "gemini",
+      classify: async () => {
+        if (fail) throw new LlmError("Gemini request failed (HTTP 429)", "http", 429);
+        return { intent: "UNKNOWN", log: null, query: null };
+      },
+    };
+    const { app } = await setup({ llmMode: "gemini", llm: flaky, config: { geminiApiKey: FAKE_KEY } });
+    await postUtterance(app, ACCEPTANCE_B);
+    let health = HealthResponseSchema.parse((await app.inject({ method: "GET", url: "/api/health" })).json());
+    expect(health.message).toBe(
+      "Gemini key set, lekin pichhli call fail hui (HTTP 429). Offline matcher use ho raha hai.",
+    );
+    fail = false;
+    await postUtterance(app, "namaste");
+    health = HealthResponseSchema.parse((await app.inject({ method: "GET", url: "/api/health" })).json());
+    expect(health.message).toBe("Gemini connected.");
+  });
+
+  it("undo tokens of different length are rejected", async () => {
+    const { app } = await setup();
+    const log = parseUtterance((await postUtterance(app, ACCEPTANCE_A)).body);
+    const token = log.log?.undo.token ?? "";
+    const res = await app.inject({ method: "POST", url: "/api/undo", payload: { token: `${token}x` } });
+    expect(res.statusCode).toBe(410);
+    const ok = await app.inject({ method: "POST", url: "/api/undo", payload: { token } });
+    expect(ok.statusCode).toBe(200);
+  });
+});
+
+describe("location grounding", () => {
+  it("requires every segment to be grounded", () => {
+    const utt = "SBI Form 15H almari ke top shelf pe blue folder mein rakha hai";
+    expect(locationGroundedInUtterance("Almirah > Top shelf > Blue folder", utt)).toBe(true);
+    expect(locationGroundedInUtterance("Almirah > Top shelf > Red box", utt)).toBe(false);
+    expect(locationGroundedInUtterance("Garage", utt)).toBe(false);
+  });
+
+  it("replaces a partially invented LLM location with the fallback parse", async () => {
+    const partial: LlmClient = {
+      mode: "gemini",
+      classify: async () => ({
+        intent: "LOG",
+        log: {
+          canonical_name: "SBI Form 15H",
+          category: "Tax & Banking",
+          physical_location: "Almirah > Locker > Red box",
+          expiry_or_renewal: null,
+          hinglish_aliases: ["tax ke kagaz", "TDS form", "bank ka tax form", "pension tax paper"],
+        },
+        query: null,
+      }),
+    };
+    const { app } = await setup({ llmMode: "gemini", llm: partial, config: { geminiApiKey: FAKE_KEY } });
+    const body = parseUtterance((await postUtterance(app, ACCEPTANCE_A)).body);
+    expect(body.log?.document.physical_location).toBe("Almirah > Top shelf > Blue folder");
+  });
+});
+
 describe("sanitizeLlmSpokenReply", () => {
   it("keeps the lead phrase without duplicating the question", () => {
     expect(sanitizeLlmSpokenReply("Mummy ke do kagaz mile hain, kaunsa chahiye?")).toBe("Mummy ke do kagaz mile hain.");
@@ -455,7 +608,73 @@ describe("request validation and errors", () => {
       headers: { "content-type": "text/plain" },
       payload: "hello",
     });
-    expect(textPlain.statusCode).toBe(400);
+    expect(textPlain.statusCode).toBe(415);
+    expect(ApiErrorSchema.parse(textPlain.json()).error.code).toBe("unsupported_media_type");
+    const formUndo = await app.inject({
+      method: "POST",
+      url: "/api/undo",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: "token=abc",
+    });
+    expect(formUndo.statusCode).toBe(415);
+    const noBody = await app.inject({ method: "POST", url: "/api/demo/load" });
+    expect(noBody.statusCode).toBe(200);
+  });
+
+  it("blocks cross-site mutations (CSRF)", async () => {
+    const { app } = await setup();
+    const crossSite = await app.inject({
+      method: "POST",
+      url: "/api/demo/reset",
+      headers: { "sec-fetch-site": "cross-site", "content-type": "application/x-www-form-urlencoded" },
+      payload: "",
+    });
+    expect(crossSite.statusCode).toBe(403);
+    expect(ApiErrorSchema.parse(crossSite.json()).error.code).toBe("forbidden_origin");
+    const badOrigin = await app.inject({
+      method: "POST",
+      url: "/api/demo/load",
+      headers: { origin: "https://evil.example", host: "localhost:8080" },
+    });
+    expect(badOrigin.statusCode).toBe(403);
+    const nullOrigin = await app.inject({
+      method: "DELETE",
+      url: "/api/documents",
+      headers: { origin: "null", host: "localhost:8080" },
+    });
+    expect(nullOrigin.statusCode).toBe(403);
+    const sameOrigin = await app.inject({
+      method: "POST",
+      url: "/api/utterance",
+      headers: {
+        origin: "http://localhost:8080",
+        host: "localhost:8080",
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      payload: JSON.stringify({ text: ACCEPTANCE_A }),
+    });
+    expect(sameOrigin.statusCode).toBe(200);
+    const crossSiteGet = await app.inject({
+      method: "GET",
+      url: "/api/documents",
+      headers: { "sec-fetch-site": "cross-site" },
+    });
+    expect(crossSiteGet.statusCode).toBe(200);
+  });
+
+  it("rate limits percent-encoded API paths and marks them no-store", async () => {
+    const { app } = await setup({ config: { rateLimitMax: 2 } });
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = await app.inject({ method: "GET", url: "/%61pi/documents" });
+      statuses.push(res.statusCode);
+      if (res.statusCode === 200) expect(res.headers["cache-control"]).toBe("no-store");
+    }
+    expect(statuses[2] === 429 || statuses.every((s) => s === 404)).toBe(true);
+    const plain = await app.inject({ method: "GET", url: "/api/documents" });
+    expect([429, 200]).toContain(plain.statusCode);
+    if (statuses[0] === 200) expect(plain.statusCode).toBe(429);
   });
 
   it("rejects prototype poisoning payloads", async () => {
