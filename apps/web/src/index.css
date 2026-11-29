@@ -1,0 +1,65 @@
+@import "tailwindcss";
+@import "@fontsource/atkinson-hyperlegible/400.css";
+@import "@fontsource/atkinson-hyperlegible/700.css";
+@import "@fontsource-variable/fraunces/wght.css";
+@import "@fontsource-variable/fraunces/wght-italic.css";
+@import "@fontsource/noto-sans-devanagari/devanagari-400.css";
+@import "@fontsource/noto-sans-devanagari/devanagari-700.css";
+
+@theme {
+  --color-paper: #f6f0e3;
+  --color-card: #fffdf8;
+  --color-ink: #1c1813;
+  --color-muted: #4a4238;
+  --color-accent: #e0531f;
+  --color-accent-deep: #8f270a;
+  --color-accent-tint: #f4c9b5;
+  --color-urgent: #7a1010;
+  --color-urgent-bg: #fbe3df;
+  --color-urgent-edge: #c81e1e;
+  --color-expired: #3b3b3b;
+  --color-expired-bg: #e5e1d8;
+  --color-expired-hatch: #d6d1c5;
+  --color-ok: #14532d;
+  --color-ok-bg: #ddefe0;
+  --color-warn: #6b3f00;
+  --color-warn-bg: #fcebc4;
+  --color-tab-blue: #d3e2ee;
+
+  --font-body: "Atkinson Hyperlegible", "Noto Sans Devanagari", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces Variable", Georgia, "Noto Sans Devanagari", serif;
+  --font-deva: "Noto Sans Devanagari", "Atkinson Hyperlegible", sans-serif;
+
+  --shadow-hard: 4px 4px 0 0 #1c1813;
+  --shadow-hard-lg: 6px 6px 0 0 #1c1813;
+}
+
+@layer base {
+  html {
+    font-size: 100%;
+    -webkit-text-size-adjust: 100%;
+  }
+  html[data-text-size="115"] {
+    font-size: 115%;
+  }
+  html[data-text-size="130"] {
+    font-size: 130%;
+  }
+  :lang(hi) {
+    font-family: var(--font-deva);
+  }
+  ::selection {
+    background-color: var(--color-accent-tint);
+    color: var(--color-ink);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
