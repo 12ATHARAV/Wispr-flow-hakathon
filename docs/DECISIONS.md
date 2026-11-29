@@ -9,3 +9,7 @@
 7. **Showcase disambiguation** uses family-owner aliases ("Mummy ke kagaz" -> LIC policy and UDID card), which is how elders actually describe papers.
 8. **npm audit**: 4 moderate advisories are in `workbox-build` (build-time dependency of vite-plugin-pwa 2.x). Not shipped in the runtime image. Accepted.
 9. **Mock mode** (`LLM_MODE=mock`) runs canned LLM JSON through the same zod validation / id-dropping / templating path as Gemini, so tests cover the LLM pipeline without network.
+10. **Gemini API version**: `@google/genai` 3.x defaults to API `v1`, which rejects `systemInstruction`/`responseJsonSchema`; the client pins `apiVersion: "v1beta"`. `httpOptions.timeout` is sent as a server deadline (min 10 s), so the 8 s timeout is enforced client-side with AbortController.
+11. **Free-tier quota**: `gemini-2.5-flash` free tier allowed ~20 requests/day for this key and was exhausted during testing (HTTP 429, handled by the offline fallback). Default stays `gemini-2.5-flash` per spec; `.env.example` recommends `gemini-2.5-flash-lite` (live-verified: valid output, ~1.0-1.8 s per utterance, p50 ~1.2 s).
+12. **Port binding**: compose binds `127.0.0.1` by default since the API has no auth by design (single player). `BIND_ADDRESS=0.0.0.0` opens it to the LAN.
+13. **Node 24 LTS** (`node:24.22-bookworm-slim`, multi-arch) to match local and CI, though Node 26 is also LTS now.

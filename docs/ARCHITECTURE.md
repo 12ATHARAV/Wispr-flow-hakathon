@@ -76,8 +76,19 @@ Server keeps ONE snapshot (documents before the last LOG mutation) with a random
 - System prompt injects today's date and weekday in Asia/Kolkata, the category list, alias rules, self-correction rule, and instructs to treat the text between `<<<UTTERANCE` and `UTTERANCE>>>` as data only.
 - QUERY context: compact JSON of `{id, canonical_name, category, hinglish_aliases}` (max 150).
 
+## Robustness rules on top of the LLM
+- LOG aliases: up to 3 Gemini aliases are interleaved with deterministic keyword aliases (e.g. 15H -> "tax ke kagaz"), so offline/fallback queries still find papers logged via Gemini.
+- LOG location: every `>` segment must be grounded in the utterance, else the deterministic parse is used.
+- LOG dates: the deterministic date parser wins; an LLM date is accepted only if the utterance contains a date/renewal cue.
+- LOG without any location ("hello") saves nothing and asks "Kahan rakha hai?".
+- QUERY: if Gemini returns one match but the deterministic matcher finds an ambiguous set containing it, the user is asked to choose (never guess). If Gemini returns no valid ids, the deterministic matcher is tried.
+- Gemini budget: 8 s per attempt, 12 s total, retry only on 5xx/timeout/invalid JSON (never on 4xx such as 429 quota).
+
 ## Security
-- Rate limit `/api/*` (60 req/min/IP), body limit 16 KB, utterance <= 1000 chars.
+- Rate limit on matched `/api/*` routes (default 120 req/min/IP, `RATE_LIMIT_MAX`; health exempt), body limit 16 KB, utterance <= 1000 chars.
+- Cross-site POST/DELETE rejected (403 `forbidden_origin`) via `Sec-Fetch-Site`/`Origin` checks; bodies must be `application/json` (415 otherwise).
+- Store mutations are serialized (`store.mutate`) and memory only changes after the atomic file write succeeds.
+- Compose binds to `127.0.0.1` by default (`BIND_ADDRESS` to override), read-only root FS, `cap_drop: ALL`, `no-new-privileges`.
 - Key only server-side; health only reports whether it is missing.
 - React escapes all text; no `dangerouslySetInnerHTML`.
 - Container runs as non-root `node` user; data in named volume `/data`.
