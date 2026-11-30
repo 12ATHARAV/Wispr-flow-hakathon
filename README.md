@@ -7,6 +7,11 @@
 **A voice-first Hinglish memory for the important papers elders keep at home.**
 Say where you kept it today. Ask years later. Hear the exact location.
 
+### 🔗 Live demo: **[wispr-flow-hakathon.onrender.com](https://wispr-flow-hakathon.onrender.com/)**
+
+<sub>Hosted on Render's free plan: the first visit after a quiet period can take up to a minute to wake up. Saved papers reset on restarts; tap "Demo Data Load Karein" to refill.</sub>
+
+[![Live demo](https://img.shields.io/badge/live%20demo-onrender-E0531F)](https://wispr-flow-hakathon.onrender.com/)
 [![CI](https://github.com/12ATHARAV/Wispr-flow-hakathon/actions/workflows/ci.yml/badge.svg)](https://github.com/12ATHARAV/Wispr-flow-hakathon/actions/workflows/ci.yml)
 ![Track](https://img.shields.io/badge/track-Everyday%20Access-8F270A)
 ![Works without API key](https://img.shields.io/badge/API%20key-not%20required-14532D)
@@ -66,7 +71,9 @@ Built for **Scaler x Wispr Flow · "India Runs on Voice"** hackathon, Round 2
 
 ## Quick start
 
-**Needs only Docker. No API key, no `.env`, no setup.**
+**Try it online:** https://wispr-flow-hakathon.onrender.com/ (no install).
+
+**Or run it yourself. Needs only Docker. No API key, no `.env`, no setup.**
 
 ```bash
 git clone https://github.com/12ATHARAV/Wispr-flow-hakathon.git
